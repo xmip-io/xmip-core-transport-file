@@ -150,8 +150,12 @@ it the Message's identifier, which the runtime hands every send
 (`transport::Outgoing::message`), and by the identifier alone where the
 Location gives no pattern (the owner, 2026-10-21; ADR-0024, amendment
 2026-10-21); until then such a Message was refused. The naming is the
-file family's, in the transport capability (`transport::file_name`), which
-the SFTP transport names by too. A name naming a path
+file family's, in the transport capability (`transport::file_name`), the
+`name` setting declared there once (`transport::file_name::PATTERN`): FTP
+and SFTP name by it too, and since 2026-12-02 each takes the same `name`
+setting, as SMB, NFS, WebDAV and the object stores, S3, Google Cloud
+Storage and Azure Blob, do (ADR-0024, amendment 2026-12-02). A name
+naming a path
 rather than a file (`..`, `sub/order.edi`), the pattern's as any other, is
 refused in words, permanently, and nothing is written. A test or a tool
 that sends bytes it holds names the file itself, as the send's target.
@@ -211,10 +215,13 @@ invalid", os error 267).
 What a Location of this technology is configured with is two `const`s in
 its `declaration` module, `src/declaration.rs`, beside the code, which
 `Configured` reads (ADR-0064, amendment 2026-11-26):
-`declaration::SETTINGS`, the Send Location's `name`, and `SCHEMES`, `file`.
+`declaration::SETTINGS`, the Send Location's `name`, the capability's
+(`transport::file_name::PATTERN`), and `SCHEMES`, `file`.
 Built with its `declaration` feature alone (`--no-default-features
---features declaration`), the crate is those and nothing more: its code and
-every crate the code is built on are behind the default feature. So the
+--features declaration`), the crate is those and the capability they take
+the pattern from, and nothing more: its code and every crate the code is
+built on are behind the default feature. Until 2026-12-02 the declaration
+wrote `name` itself and took nothing of the capability. So the
 library the surfaces load carries it without the code, through the
 gathering crate xmip-core-declaration (open problem 48), and the language
 server and the desktop suggest and check a file Location's settings though

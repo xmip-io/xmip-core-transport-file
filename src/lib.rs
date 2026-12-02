@@ -67,7 +67,7 @@ use transport::claim::{Claimant, Claiming, Held, ResourceClaim, Site, Sited};
 use transport::error::{Result, classify};
 #[cfg(feature = "default")]
 use transport::{
-    Arrived, Configured, Directions, NodeStart, Transport, body::opened, file_name::file_name,
+    Arrived, Configured, Directions, NodeStart, Transport, body::opened, file_name::Naming,
 };
 #[cfg(feature = "default")]
 use xcore::settings::{Applies, Read, Settings};
@@ -88,7 +88,7 @@ pub struct FileTransport {
     /// What a Send Location names the file of a Message carrying no
     /// `file.name` by: its `name` setting, `{message}` the Message's
     /// identifier; the identifier alone where it has none.
-    pattern: Option<String>,
+    naming: Naming,
 }
 
 #[cfg(feature = "default")]
@@ -99,7 +99,7 @@ impl FileTransport {
             directory: Directory::at(root),
             claiming: Claiming::new(Claimant::process()),
             sends: false,
-            pattern: None,
+            naming: Naming::default(),
         }
     }
 
@@ -108,7 +108,7 @@ impl FileTransport {
     /// identifier.
     #[must_use]
     pub fn naming(mut self, pattern: impl Into<String>) -> Self {
-        self.pattern = Some(pattern.into());
+        self.naming = Naming::by(pattern);
         self
     }
 
@@ -122,7 +122,7 @@ impl FileTransport {
     /// file's in this directory, permanently.
     fn sent_to(&self, target: &str, outgoing: &transport::Outgoing<'_>) -> Result<PathBuf> {
         let place = self.directory.root.display().to_string();
-        let name = file_name(outgoing, self.pattern.as_deref(), target, &place)?;
+        let name = self.naming.file_name(outgoing, target, &place)?;
         Ok(self.directory.path(&name))
     }
 
@@ -289,10 +289,9 @@ impl Configured for FileTransport {
     }
 
     fn configured(address: &str, settings: &Read) -> Result<Self> {
-        let transport = Self::new(address);
-        Ok(match settings.optional_text("name") {
-            Some(pattern) => transport.naming(pattern),
-            None => transport,
+        Ok(Self {
+            naming: Naming::read(settings),
+            ..Self::new(address)
         })
     }
 
@@ -415,7 +414,7 @@ mod tests {
             Given::Text("order-{message}.edi".to_string()),
         )];
         let sending = FileTransport::open("out", Applies::Send, &named).expect("configured");
-        assert_eq!(sending.pattern.as_deref(), Some("order-{message}.edi"));
+        assert_eq!(sending.naming.pattern(), Some("order-{message}.edi"));
         assert!(
             FileTransport::open("in", Applies::Receive, &named).is_err(),
             "a Receive Location names no sent file"

@@ -15,7 +15,8 @@ path = "src/lib.rs"
 # (repository-model.md). The Transport trait, Arrived, Directions, the error
 # vocabulary and the line-oriented wire helpers live there. Standard library
 # otherwise, which is what lets this build on every target in
-# deployment-model.md without a cross-compilation story.
+# deployment-model.md without a cross-compilation story. Its declaration
+# takes the capability's `name` pattern (`transport::file_name::PATTERN`).
 transport = { workspace = true, optional = true }
 # The names what this technology observed of a sender travels under, which
 # the identity gates read (`context::property`, ADR-0019 amendment
@@ -35,8 +36,8 @@ file = { workspace = true, optional = true }
 # The code and its declaration: the transport guide's "The declaration",
 # module/core/capability/transport/doc/adding-a-transport.md.
 default = ["declaration", "dep:transport", "dep:context", "dep:net", "dep:codec", "dep:file"]
-# The declaration alone.
-declaration = []
+# The declaration alone, with the capability's `name` pattern.
+declaration = ["dep:transport"]
 
 [dev-dependencies]
 # A test's own temporary folder (`file::temporary`); for the tests only.
