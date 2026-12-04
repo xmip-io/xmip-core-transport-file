@@ -13,6 +13,10 @@
 //! order.edi.xmip-sending.xmip%3A%2F%2F%2F<cluster>%2Fnode%2F<node>~<start>.7.1790000000123456789
 //! ```
 //!
+//! The sequence is the file family's one (`transport::claim::Claimant::place`),
+//! which SFTP and FTP put their sends in place by too; this file says each
+//! step in the file system's words.
+//!
 //! The body is written as it is read, a piece at a time from the Ledger
 //! (`transport::Outgoing::write_to`), so a file of any size costs the send
 //! a piece of memory, never the file. Written, it is synced to disk and
@@ -45,7 +49,7 @@ use std::path::Path;
 
 use file::synced;
 use transport::Outgoing;
-use transport::claim::Claimant;
+use transport::claim::{Claimant, Placing};
 use transport::error::{Result, classify};
 use xcore::spent::on_sync;
 
@@ -65,15 +69,15 @@ pub(crate) fn send(path: &Path, claimant: &Claimant, outgoing: &Outgoing<'_>) ->
     )
 }
 
-/// [`send`], writing through `write` and renaming once `kept` returns: a
-/// test hands in a write that fails half way.
+/// [`send`], writing through `write` and renaming once `kept` returns, as
+/// the file family places every sent file (`Claimant::place`): a test hands
+/// in a write that fails half way.
 fn send_by(
     path: &Path,
     claimant: &Claimant,
-    write: impl FnOnce(&mut File) -> Result<()>,
+    write: impl FnMut(&mut File) -> Result<()>,
     kept: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    let refused = |e: &io::Error| classify("writing the sent file", e);
     let target = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -83,24 +87,38 @@ fn send_by(
                 &io::Error::from(io::ErrorKind::InvalidInput),
             )
         })?;
-    // In flight from before the file is created until it is renamed or
-    // removed: a node starting meanwhile passes over it.
-    let unfinished = claimant.sending(target);
-    let sending = path.with_file_name(unfinished.name());
-    let written = created(&sending)
-        .map_err(|e| refused(&e))
-        .and_then(|mut file| {
-            write(&mut file)?;
-            on_sync(|| file.sync_all()).map_err(|e| refused(&e))
-        })
-        .and_then(|()| kept())
-        .and_then(|()| fs::rename(&sending, path).map_err(|e| refused(&e)))
-        .and_then(|()| on_sync(|| synced::directory(path)).map_err(|e| refused(&e)));
-    if written.is_err() {
-        let _ = fs::remove_file(&sending);
+    claimant.place(target, &mut Beside { path, write }, kept)
+}
+
+/// The sent file's directory, its names beside the target `path`, and what
+/// writes the body.
+struct Beside<'a, W> {
+    path: &'a Path,
+    write: W,
+}
+
+/// The file system's refusal of a step of the send.
+fn refused(e: &io::Error) -> transport::TransportError {
+    classify("writing the sent file", e)
+}
+
+impl<W: FnMut(&mut File) -> Result<()>> Placing for Beside<'_, W> {
+    /// Created new, written and synced to disk.
+    fn write(&mut self, written: &str) -> Result<()> {
+        let mut file = created(&self.path.with_file_name(written)).map_err(|e| refused(&e))?;
+        (self.write)(&mut file)?;
+        on_sync(|| file.sync_all()).map_err(|e| refused(&e))
     }
-    drop(unfinished);
-    written
+
+    /// Renamed over the target in one step, and the directory synced.
+    fn replace(&mut self, written: &str, _target: &str) -> Result<()> {
+        fs::rename(self.path.with_file_name(written), self.path).map_err(|e| refused(&e))?;
+        on_sync(|| synced::directory(self.path)).map_err(|e| refused(&e))
+    }
+
+    fn discard(&mut self, written: &str) {
+        let _ = fs::remove_file(self.path.with_file_name(written));
+    }
 }
 
 /// `path` created new, and its directory with it where that is not there
