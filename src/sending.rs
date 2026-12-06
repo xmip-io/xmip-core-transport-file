@@ -30,7 +30,11 @@
 //! directory on Unix, `FlushFileBuffers` of a handle to it on Windows — so
 //! the new name is on disk with the file's bytes, and a machine that stops
 //! after the send was acknowledged finds the file under its name, never the
-//! name it had before or none. Both syncs wait through `xcore::spent::on_sync`: the disk's
+//! name it had before or none. That sync is begun after the rename and
+//! shared by every send into the directory that renamed before it began,
+//! as the Ledger's are; the file's own stays one a file, its bytes on disk
+//! before its name points at them (ADR-0018, amendment 2026-12-06). Both
+//! syncs wait through `xcore::spent::on_sync`: the disk's
 //! time, never Xmip's own share (ADR-0018, amendment 2026-11-09). The
 //! directory is made only where it is not there, as the first file written
 //! in it finds.
