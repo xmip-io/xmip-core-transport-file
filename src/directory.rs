@@ -93,6 +93,35 @@ impl Directory {
     }
 }
 
+/// What a listing says of `entry`: nothing where it is no file and no link,
+/// or its name is not Unicode; on Windows its stamp as the directory read
+/// carried it, a link's as what it leads to; elsewhere no stamp, which is
+/// asked as needed.
+#[cfg(windows)]
+fn listed(entry: &fs::DirEntry) -> Option<Listed<Stamp>> {
+    let name = entry.file_name().into_string().ok()?;
+    let metadata = entry.metadata().ok()?;
+    let found = if metadata.is_symlink() {
+        stamp(&entry.path())?
+    } else {
+        metadata
+            .is_file()
+            .then(|| (metadata.len(), metadata.modified().ok()))?
+    };
+    Some((name, Some(found)))
+}
+
+/// What a listing says of `entry`: nothing where it is no file and no link,
+/// or its name is not Unicode; on Windows its stamp as the directory read
+/// carried it, a link's as what it leads to; elsewhere no stamp, which is
+/// asked as needed.
+#[cfg(not(windows))]
+fn listed(entry: &fs::DirEntry) -> Option<Listed<Stamp>> {
+    let name = entry.file_name().into_string().ok()?;
+    let kind = entry.file_type().ok()?;
+    (kind.is_file() || kind.is_symlink()).then_some((name, None))
+}
+
 /// The stamp of the file at `path`; nothing where it is not a file, or
 /// is gone.
 pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
@@ -105,23 +134,21 @@ pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
 impl ClaimSite for Directory {
     type Stamp = Stamp;
 
-    /// Every file, each stamped as the listing itself found it — on
-    /// Windows the directory read carries each entry's length and time, so
-    /// a listing asks nothing more of the file system per file — and a
-    /// link as what it leads to; the claim leaves out what is no arrival.
+    /// Every file, and every link, which is stamped as what it leads to; the
+    /// claim leaves out what is no arrival. On Windows each stamped as the
+    /// listing itself found it — the directory read carries each entry's
+    /// length and time, so a listing asks nothing more of the file system
+    /// per file; elsewhere the read says only each entry's kind, and a stamp
+    /// costs a question of its own, asked as the claim needs it
+    /// ([`ClaimSite::stamps_listed`]).
     fn listed(&self) -> Result<Vec<Listed<Stamp>>> {
-        self.each(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let metadata = entry.metadata().ok()?;
-            let found = if metadata.is_symlink() {
-                stamp(&entry.path())?
-            } else {
-                metadata
-                    .is_file()
-                    .then(|| (metadata.len(), metadata.modified().ok()))?
-            };
-            Some((name, Some(found)))
-        })
+        self.each(listed)
+    }
+
+    /// Not on Unix, whose directory read names each entry without its
+    /// length and time.
+    fn stamps_listed(&self) -> bool {
+        cfg!(windows)
     }
 
     fn turns(&self) -> Result<Vec<String>> {

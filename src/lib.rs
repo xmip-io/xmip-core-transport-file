@@ -11,7 +11,10 @@
 //! (`transport::claim`; ADR-0024, amendments 2026-09-26 and 2026-10-13): a
 //! listing takes a file only where its length and modification time are
 //! what the listing before found — the stability check — so a file a
-//! producer is still writing is left until it stops growing; it is then
+//! producer is still writing is left until it stops growing, or where the
+//! drop directory's notification heard it closed by its writer or renamed
+//! in whole and nothing begun of it since, on Linux (ADR-0024, amendment
+//! 2026-12-05), as on Windows one no writer holds open; it is then
 //! claimed by taking its turn and renaming it to a name recording the node,
 //! which start of it claimed, and the time, and whichever node's rename
 //! succeeds has it. The node and its start are the ones the runtime names
@@ -214,6 +217,13 @@ impl Transport for FileTransport {
     /// of a file dropped in it; nothing for a Send Location's directory.
     fn notice(&self) -> Option<transport::Notice> {
         (!self.sends).then(|| transport::Notice::Directory(self.directory.root.clone()))
+    }
+
+    /// A file the drop directory's notification heard closed by its writer
+    /// or renamed in whole taken by the listing that follows, as one no
+    /// writer holds (ADR-0024, amendment 2026-12-05).
+    fn heard(&self, heard: &[transport::Heard]) {
+        self.claiming.heard(heard);
     }
 
     fn receive_up_to(&self, most: usize) -> Result<Vec<Arrived>> {
