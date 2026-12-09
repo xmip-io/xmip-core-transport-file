@@ -79,6 +79,7 @@ use xcore::settings::{Applies, Read, Settings};
 pub use crate::directory::{Directory, Stamp};
 
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct FileTransport {
     directory: Directory,
     /// The claims made here, the stability check's memory, the refused
@@ -99,7 +100,7 @@ impl FileTransport {
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
-            directory: Directory::at(root),
+            directory: Directory::new(root),
             claiming: Claiming::new(Claimant::process()),
             sends: false,
             naming: Naming::default(),
@@ -175,16 +176,13 @@ cfg_select! {
         /// descriptor only an unsafe call reads.
         fn owner(path: &Path) -> Vec<(String, String)> {
             use std::os::unix::fs::MetadataExt;
-            std::fs::metadata(path).map_or_else(
-                |_| Vec::new(),
-                |metadata| {
-                    transport::arrival_identity::file_owner(
-                        metadata.uid(),
-                        metadata.gid(),
-                        metadata.mode(),
-                    )
-                },
-            )
+            std::fs::metadata(path).map_or_default(|metadata| {
+                transport::arrival_identity::file_owner(
+                    metadata.uid(),
+                    metadata.gid(),
+                    metadata.mode(),
+                )
+            })
         }
     }
     _ => {
@@ -349,6 +347,7 @@ mod tests {
     use std::io::Write;
     use transport::Refusal;
     use transport::claim::{Artifact, Claimant};
+    use transport::file_name::received_as;
     use transport::loopback::Loopback;
     use xcore::settings::Applies;
 
@@ -415,9 +414,7 @@ mod tests {
         let transport = FileTransport::open("in", Applies::Receive, &[]).expect("configured");
         assert_eq!(transport.directory.root, PathBuf::from("in"));
         let unknown = [("color".to_string(), Given::Text("lime".to_string()))];
-        let refused = FileTransport::open("in", Applies::Receive, &unknown)
-            .err()
-            .expect("refused");
+        let refused = FileTransport::open("in", Applies::Receive, &unknown).expect_err("refused");
         assert!(refused.message.contains("\"color\""), "{}", refused.message);
         let named = [(
             "name".to_string(),
@@ -934,12 +931,6 @@ mod tests {
         assert_eq!(names(&dir).len(), 2, "{:?}", names(&dir));
     }
 
-    /// A Message's context, received as the file `name`.
-    fn received_as(name: &str) -> context::MessageContext {
-        context::MessageContext::new()
-            .with_value(FILE_NAME, xcore::ScalarValue::Text(name.to_string()))
-    }
-
     #[test]
     fn a_message_is_written_in_the_directory_under_the_name_it_was_received_under() {
         let dir = Folder::new("file-send-named");
@@ -948,7 +939,7 @@ mod tests {
         let sending = FileTransport::open(address, Applies::Send, &[])
             .and_then(|transport| transport.on_node(&node(0)))
             .expect("built on its node");
-        let context = received_as("order-1001.edi");
+        let context = received_as(Some("order-1001.edi"));
 
         sending
             .send_from(
@@ -981,7 +972,7 @@ mod tests {
         assert!(!refused.retryable);
         assert!(refused.message.contains(FILE_NAME), "{}", refused.message);
         for name in ["../escaped.edi", "sub/order.edi", "..", ""] {
-            let context = received_as(name);
+            let context = received_as(Some(name));
             let outgoing = transport::Outgoing::held(b"ISA").carrying(&context);
             let refused = sending.send_from("ignored", outgoing).expect_err(name);
             assert!(
@@ -1017,7 +1008,7 @@ mod tests {
         assert_eq!(fs::read(by_pattern).expect("written"), b"ISA");
 
         // A name the Message carries goes first, the pattern after.
-        let carried = received_as("order-7.edi");
+        let carried = received_as(Some("order-7.edi"));
         let named = transport::Outgoing::held(b"GS")
             .carrying(&carried)
             .of_message(message);

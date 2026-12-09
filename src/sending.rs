@@ -121,6 +121,11 @@ impl<W: FnMut(&mut File) -> Result<()>> Placing for Beside<'_, W> {
     }
 
     fn discard(&mut self, written: &str) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a file the removal leaves stays under the mark no receive takes, and the \
+                      node removes it as it starts again"
+        )]
         let _ = fs::remove_file(self.path.with_file_name(written));
     }
 }

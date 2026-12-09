@@ -37,7 +37,8 @@ pub struct Directory {
 }
 
 impl Directory {
-    pub(crate) fn at(root: impl Into<PathBuf>) -> Self {
+    /// The drop directory at `root`.
+    pub(crate) fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
             #[cfg(windows)]
@@ -59,6 +60,11 @@ impl Directory {
         };
         if held.write_all(claimant.as_bytes()).is_err() {
             drop(held);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the turn is not had either way; one the removal leaves names no \
+                          whole claimant, and no start of a node removes it"
+            )]
             let _ = fs::remove_file(self.path(turn));
             return false;
         }
@@ -104,9 +110,7 @@ fn listed(entry: &fs::DirEntry) -> Option<Listed<Stamp>> {
     let found = if metadata.is_symlink() {
         stamp(&entry.path())?
     } else {
-        metadata
-            .is_file()
-            .then(|| (metadata.len(), metadata.modified().ok()))?
+        stamped(&metadata)?
     };
     Some((name, Some(found)))
 }
@@ -125,7 +129,11 @@ fn listed(entry: &fs::DirEntry) -> Option<Listed<Stamp>> {
 /// The stamp of the file at `path`; nothing where it is not a file, or
 /// is gone.
 pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
-    let metadata = fs::metadata(path).ok()?;
+    stamped(&fs::metadata(path).ok()?)
+}
+
+/// The stamp `metadata` gives; nothing where it is not a file's.
+fn stamped(metadata: &fs::Metadata) -> Option<Stamp> {
     metadata
         .is_file()
         .then(|| (metadata.len(), metadata.modified().ok()))
@@ -329,7 +337,7 @@ mod tests {
     #[test]
     fn a_turn_is_had_once_and_says_who_holds_it() {
         let (_folder, claimed) = claimed_in("file-turn");
-        let directory = Directory::at(claimed.parent().expect("its directory"));
+        let directory = Directory::new(claimed.parent().expect("its directory"));
         assert!(
             directory
                 .take_turn("order.edi.xmip-claim", "one")
@@ -363,7 +371,7 @@ mod tests {
         let (_folder, claimed) = claimed_in("file-held-turn");
         let root = claimed.parent().expect("its directory").to_path_buf();
         fs::write(root.join("order.edi"), b"dropped").expect("dropped");
-        let (one, two) = (Directory::at(&root), Directory::at(&root));
+        let (one, two) = (Directory::new(&root), Directory::new(&root));
         let turn = "order.edi.xmip-claim";
 
         assert_eq!(one.finished("order.edi").expect("asked"), Some(true));
