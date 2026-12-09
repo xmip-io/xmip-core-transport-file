@@ -404,8 +404,8 @@ mod tests {
 
     #[test]
     fn file_declares_a_send_name_and_nothing_else_beyond_its_directory() {
-        use xcore::settings::Given;
-        assert_eq!(FileTransport::SETTINGS.problems(), Vec::<String>::new());
+        use xcore::settings::given;
+        FileTransport::SETTINGS.assert_sound();
         let declared: Vec<_> = FileTransport::SETTINGS
             .settings
             .iter()
@@ -414,15 +414,12 @@ mod tests {
         assert_eq!(declared, ["name"]);
         let transport = FileTransport::open("in", Applies::Receive, &[]).expect("configured");
         assert_eq!(transport.directory.root, PathBuf::from("in"));
-        let unknown = [("color".to_string(), Given::Text("lime".to_string()))];
+        let unknown = [given("color", "lime")];
         let refused = FileTransport::open("in", Applies::Receive, &unknown)
             .err()
             .expect("refused");
         assert!(refused.message.contains("\"color\""), "{}", refused.message);
-        let named = [(
-            "name".to_string(),
-            Given::Text("order-{message}.edi".to_string()),
-        )];
+        let named = [given("name", "order-{message}.edi")];
         let sending = FileTransport::open("out", Applies::Send, &named).expect("configured");
         assert_eq!(sending.naming.pattern(), Some("order-{message}.edi"));
         assert!(
