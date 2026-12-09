@@ -141,16 +141,16 @@ impl FileTransport {
     /// One claimed file: read as the runtime asks, deleted on `Accepted`,
     /// returned and remembered as refused on `Refused`, returned on
     /// `Failed` or when let go without a verdict.
-    fn arrived(&self, dropped: &str, claimed: String) -> Arrived {
+    fn arrived(&self, dropped: String, claimed: String) -> Arrived {
         // `file://` and the dropped path as `net::uri` writes it:
         // `file:///C:/in/a.edi`, in the text `net::uri` made.
-        let mut origin = net::uri::path_of(&self.directory.path(dropped));
+        let mut origin = net::uri::path_of(&self.directory.path(&dropped));
         origin.insert_str(0, "file://");
         let read = self.directory.path(&claimed);
         // Its owner where the system says, and the name it was dropped
         // under, which the Message Context keeps for a send to write it by.
         let mut owned = owner(&read);
-        owned.push((FILE_NAME.to_string(), dropped.to_string()));
+        owned.push((FILE_NAME.to_string(), dropped));
         let acknowledgement = self
             .claiming
             .acknowledgement(self.directory.clone(), claimed);
@@ -227,7 +227,7 @@ impl Transport for FileTransport {
             .claiming
             .take(&self.directory, most)?
             .into_iter()
-            .map(|taken| self.arrived(&taken.dropped, taken.claimed))
+            .map(|taken| self.arrived(taken.dropped, taken.claimed))
             .collect())
     }
 
