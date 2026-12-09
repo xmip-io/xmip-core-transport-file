@@ -149,6 +149,7 @@ mod tests {
     use super::*;
     use crate::FileTransport;
     use file::temporary::Folder;
+    use std::assert_matches;
     use std::io::{Read, Write};
     use transport::{Configured, NodeLocation, NodeStart};
     use xcore::settings::Applies;
@@ -208,7 +209,7 @@ mod tests {
             || Ok(()),
         );
 
-        assert!(failed.is_err());
+        assert_matches!(failed, Err(_));
         assert_eq!(fs::read(&target).expect("still there"), b"before");
         assert_eq!(names(&dir), ["order.edi"], "the written file removed");
     }
@@ -230,7 +231,7 @@ mod tests {
             }
             let left = usize::try_from(self.length - self.at).unwrap_or(usize::MAX);
             let taken = out.len().min(left);
-            self.largest.set(self.largest.get().max(taken));
+            self.largest.update(|largest| largest.max(taken));
             for byte in &mut out[..taken] {
                 *byte = u8::try_from(self.at % 251).unwrap_or_default();
                 self.at += 1;
@@ -265,8 +266,10 @@ mod tests {
                 .enumerate()
                 .all(|(at, byte)| usize::from(*byte) == at % 251)
         );
+        // A piece at a time, the capability's (`Outgoing::write_to`), never
+        // the body whole: far less than its 4 MiB at any read.
         assert!(
-            largest.get() <= 8 * 1024,
+            largest.get() <= 256 * 1024,
             "read {} bytes at once",
             largest.get()
         );

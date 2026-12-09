@@ -15,6 +15,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 #[cfg(windows)]
@@ -27,10 +28,11 @@ use transport::error::{Result, classify};
 /// when it was refused is the refused file, still lying there.
 pub type Stamp = (u64, Option<SystemTime>);
 
-/// One drop directory.
+/// One drop directory. Cloned for each arrival's acknowledgement, the
+/// same path shared.
 #[derive(Clone, Debug)]
 pub struct Directory {
-    pub(crate) root: PathBuf,
+    pub(crate) root: Arc<Path>,
     /// The files held open as their turns, on Windows (`holding.rs`).
     #[cfg(windows)]
     holding: crate::holding::Holding,
@@ -40,7 +42,7 @@ impl Directory {
     /// The drop directory at `root`.
     pub(crate) fn new(root: impl Into<PathBuf>) -> Self {
         Self {
-            root: root.into(),
+            root: Arc::from(root.into()),
             #[cfg(windows)]
             holding: crate::holding::Holding::default(),
         }
@@ -90,12 +92,12 @@ impl Directory {
             Err(ref e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(classify("reading the drop directory", &e)),
         };
-        let mut made = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|e| classify("listing the drop directory", &e))?;
-            made.extend(found(&entry));
-        }
-        Ok(made)
+        entries
+            .filter_map(|entry| match entry {
+                Ok(entry) => found(&entry).map(Ok),
+                Err(e) => Some(Err(classify("listing the drop directory", &e))),
+            })
+            .collect()
     }
 }
 
@@ -103,27 +105,23 @@ impl Directory {
 /// or its name is not Unicode; on Windows its stamp as the directory read
 /// carried it, a link's as what it leads to; elsewhere no stamp, which is
 /// asked as needed.
-#[cfg(windows)]
 fn listed(entry: &fs::DirEntry) -> Option<Listed<Stamp>> {
     let name = entry.file_name().into_string().ok()?;
-    let metadata = entry.metadata().ok()?;
-    let found = if metadata.is_symlink() {
-        stamp(&entry.path())?
-    } else {
-        stamped(&metadata)?
-    };
-    Some((name, Some(found)))
-}
-
-/// What a listing says of `entry`: nothing where it is no file and no link,
-/// or its name is not Unicode; on Windows its stamp as the directory read
-/// carried it, a link's as what it leads to; elsewhere no stamp, which is
-/// asked as needed.
-#[cfg(not(windows))]
-fn listed(entry: &fs::DirEntry) -> Option<Listed<Stamp>> {
-    let name = entry.file_name().into_string().ok()?;
-    let kind = entry.file_type().ok()?;
-    (kind.is_file() || kind.is_symlink()).then_some((name, None))
+    cfg_select! {
+        windows => {
+            let metadata = entry.metadata().ok()?;
+            let found = if metadata.is_symlink() {
+                stamp(&entry.path())?
+            } else {
+                stamped(&metadata)?
+            };
+            Some((name, Some(found)))
+        }
+        _ => {
+            let kind = entry.file_type().ok()?;
+            (kind.is_file() || kind.is_symlink()).then_some((name, None))
+        }
+    }
 }
 
 /// The stamp of the file at `path`; nothing where it is not a file, or
@@ -202,10 +200,14 @@ impl ClaimSite for Directory {
         Ok(self.file_turn(turn, claimant))
     }
 
+    /// Nobody where the turn is gone or its file is no name; an error where
+    /// the file system would not say.
     fn holder(&self, turn: &str) -> Result<Option<String>> {
-        Ok(fs::read(self.path(turn))
-            .ok()
-            .and_then(|held| String::from_utf8(held).ok()))
+        match fs::read(self.path(turn)) {
+            Ok(held) => Ok(String::from_utf8(held).ok()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(classify("reading who holds a turn", &e)),
+        }
     }
 
     /// The handle closed, where the turn was one; the file removed
@@ -268,14 +270,17 @@ fn restore_by(
                 dropped.display()
             )));
         }
-        Err(e) if claimed.exists() => {
-            return Ok(Restore::Kept(format!(
-                "returning {}: the file system made no hard link ({e}), and only a link \
-                 never replaces a file dropped since",
-                dropped.display()
-            )));
+        Err(e) => {
+            return match claimed.try_exists() {
+                Ok(true) => Ok(Restore::Kept(format!(
+                    "returning {}: the file system made no hard link ({e}), and only a link \
+                     never replaces a file dropped since",
+                    dropped.display()
+                ))),
+                Ok(false) => Ok(Restore::Gone),
+                Err(asked) => Err(classify("returning a claimed file", &asked)),
+            };
         }
-        Err(_) => return Ok(Restore::Gone),
     }
     fs::remove_file(claimed).map_err(|e| classify("returning a claimed file", &e))?;
     Ok(Restore::Back)

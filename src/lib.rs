@@ -125,7 +125,7 @@ impl FileTransport {
     /// As `transport::file_name::file_name`: no name, or one that is not one
     /// file's in this directory, permanently.
     fn sent_to(&self, target: &str, outgoing: &transport::Outgoing<'_>) -> Result<PathBuf> {
-        let place = self.directory.root.display().to_string();
+        let place = self.directory.root.to_string_lossy();
         let name = self.naming.file_name(outgoing, target, &place)?;
         Ok(self.directory.path(&name))
     }
@@ -143,11 +143,9 @@ impl FileTransport {
     /// `Failed` or when let go without a verdict.
     fn arrived(&self, dropped: &str, claimed: String) -> Arrived {
         // `file://` and the dropped path as `net::uri` writes it:
-        // `file:///C:/in/a.edi`.
-        let origin = format!(
-            "file://{}",
-            net::uri::path_of(&self.directory.path(dropped))
-        );
+        // `file:///C:/in/a.edi`, in the text `net::uri` made.
+        let mut origin = net::uri::path_of(&self.directory.path(dropped));
+        origin.insert_str(0, "file://");
         let read = self.directory.path(&claimed);
         // Its owner where the system says, and the name it was dropped
         // under, which the Message Context keeps for a send to write it by.
@@ -214,7 +212,7 @@ impl Transport for FileTransport {
     /// The drop directory, whose file system's change notification tells
     /// of a file dropped in it; nothing for a Send Location's directory.
     fn notice(&self) -> Option<transport::Notice> {
-        (!self.sends).then(|| transport::Notice::Directory(self.directory.root.clone()))
+        (!self.sends).then(|| transport::Notice::Directory(self.directory.root.to_path_buf()))
     }
 
     /// A file the drop directory's notification heard closed by its writer
@@ -342,6 +340,7 @@ mod tests {
     use super::*;
     use context::property::FILE_MODE;
     use file::temporary::Folder;
+    use std::assert_matches;
     use std::collections::BTreeSet;
     use std::fs;
     use std::io::Write;
@@ -412,7 +411,7 @@ mod tests {
             .collect();
         assert_eq!(declared, ["name"]);
         let transport = FileTransport::open("in", Applies::Receive, &[]).expect("configured");
-        assert_eq!(transport.directory.root, PathBuf::from("in"));
+        assert_eq!(&*transport.directory.root, Path::new("in"));
         let unknown = [("color".to_string(), Given::Text("lime".to_string()))];
         let refused = FileTransport::open("in", Applies::Receive, &unknown).expect_err("refused");
         assert!(refused.message.contains("\"color\""), "{}", refused.message);
@@ -422,8 +421,9 @@ mod tests {
         )];
         let sending = FileTransport::open("out", Applies::Send, &named).expect("configured");
         assert_eq!(sending.naming.pattern(), Some("order-{message}.edi"));
-        assert!(
-            FileTransport::open("in", Applies::Receive, &named).is_err(),
+        assert_matches!(
+            FileTransport::open("in", Applies::Receive, &named),
+            Err(_),
             "a Receive Location names no sent file"
         );
     }
@@ -562,6 +562,11 @@ mod tests {
         let receivers = [on(&dir, 0), on(&dir, 1)];
         let dir: &Path = &dir;
         let took: Vec<Vec<String>> = std::thread::scope(|scope| {
+            #[expect(
+                clippy::needless_collect,
+                reason = "both receivers start before the first is joined, or they would take \
+                          the folder one after the other"
+            )]
             let running: Vec<_> = receivers
                 .iter()
                 .map(|receiver| {
@@ -800,6 +805,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::mem_forget,
+        reason = "a node that dies runs no destructor: its claim is left as a crash leaves it"
+    )]
     fn a_starting_node_holds_a_claim_whose_name_is_taken_until_it_is_free() {
         let dir = Folder::new("file-held-start");
         let sender = FileTransport::new(&dir);
@@ -822,6 +831,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::mem_forget,
+        reason = "nodes that die run no destructor: their claims are left as a crash leaves them"
+    )]
     fn a_starting_node_returns_the_claims_its_name_left_and_no_others() {
         let dir = Folder::new("file-dead-owner");
         let sender = FileTransport::new(&dir);
