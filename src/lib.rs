@@ -79,6 +79,7 @@ use xcore::settings::{Applies, Read, Settings};
 pub use crate::directory::{Directory, Stamp};
 
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct FileTransport {
     directory: Directory,
     /// The claims made here, the stability check's memory, the refused
@@ -99,7 +100,7 @@ impl FileTransport {
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
-            directory: Directory::at(root),
+            directory: Directory::new(root),
             claiming: Claiming::new(Claimant::process()),
             sends: false,
             naming: Naming::default(),
@@ -124,7 +125,7 @@ impl FileTransport {
     /// As `transport::file_name::file_name`: no name, or one that is not one
     /// file's in this directory, permanently.
     fn sent_to(&self, target: &str, outgoing: &transport::Outgoing<'_>) -> Result<PathBuf> {
-        let place = self.directory.root.display().to_string();
+        let place = self.directory.root.to_string_lossy();
         let name = self.naming.file_name(outgoing, target, &place)?;
         Ok(self.directory.path(&name))
     }
@@ -140,18 +141,16 @@ impl FileTransport {
     /// One claimed file: read as the runtime asks, deleted on `Accepted`,
     /// returned and remembered as refused on `Refused`, returned on
     /// `Failed` or when let go without a verdict.
-    fn arrived(&self, dropped: &str, claimed: String) -> Arrived {
+    fn arrived(&self, dropped: String, claimed: String) -> Arrived {
         // `file://` and the dropped path as `net::uri` writes it:
-        // `file:///C:/in/a.edi`.
-        let origin = format!(
-            "file://{}",
-            net::uri::path_of(&self.directory.path(dropped))
-        );
+        // `file:///C:/in/a.edi`, in the text `net::uri` made.
+        let mut origin = net::uri::path_of(&self.directory.path(&dropped));
+        origin.insert_str(0, "file://");
         let read = self.directory.path(&claimed);
         // Its owner where the system says, and the name it was dropped
         // under, which the Message Context keeps for a send to write it by.
         let mut owned = owner(&read);
-        owned.push((FILE_NAME.to_string(), dropped.to_string()));
+        owned.push((FILE_NAME.to_string(), dropped));
         let acknowledgement = self
             .claiming
             .acknowledgement(self.directory.clone(), claimed);
@@ -175,16 +174,13 @@ cfg_select! {
         /// descriptor only an unsafe call reads.
         fn owner(path: &Path) -> Vec<(String, String)> {
             use std::os::unix::fs::MetadataExt;
-            std::fs::metadata(path).map_or_else(
-                |_| Vec::new(),
-                |metadata| {
-                    transport::arrival_identity::file_owner(
-                        metadata.uid(),
-                        metadata.gid(),
-                        metadata.mode(),
-                    )
-                },
-            )
+            std::fs::metadata(path).map_or_default(|metadata| {
+                transport::arrival_identity::file_owner(
+                    metadata.uid(),
+                    metadata.gid(),
+                    metadata.mode(),
+                )
+            })
         }
     }
     _ => {
@@ -216,7 +212,7 @@ impl Transport for FileTransport {
     /// The drop directory, whose file system's change notification tells
     /// of a file dropped in it; nothing for a Send Location's directory.
     fn notice(&self) -> Option<transport::Notice> {
-        (!self.sends).then(|| transport::Notice::Directory(self.directory.root.clone()))
+        (!self.sends).then(|| transport::Notice::Directory(self.directory.root.to_path_buf()))
     }
 
     /// A file the drop directory's notification heard closed by its writer
@@ -231,7 +227,7 @@ impl Transport for FileTransport {
             .claiming
             .take(&self.directory, most)?
             .into_iter()
-            .map(|taken| self.arrived(&taken.dropped, taken.claimed))
+            .map(|taken| self.arrived(taken.dropped, taken.claimed))
             .collect())
     }
 
@@ -344,11 +340,13 @@ mod tests {
     use super::*;
     use context::property::FILE_MODE;
     use file::temporary::Folder;
+    use std::assert_matches;
     use std::collections::BTreeSet;
     use std::fs;
     use std::io::Write;
     use transport::Refusal;
     use transport::claim::{Artifact, Claimant};
+    use transport::file_name::received_as;
     use transport::loopback::Loopback;
     use xcore::settings::Applies;
 
@@ -413,17 +411,16 @@ mod tests {
             .collect();
         assert_eq!(declared, ["name"]);
         let transport = FileTransport::open("in", Applies::Receive, &[]).expect("configured");
-        assert_eq!(transport.directory.root, PathBuf::from("in"));
+        assert_eq!(&*transport.directory.root, Path::new("in"));
         let unknown = [given("color", "lime")];
-        let refused = FileTransport::open("in", Applies::Receive, &unknown)
-            .err()
-            .expect("refused");
+        let refused = FileTransport::open("in", Applies::Receive, &unknown).expect_err("refused");
         assert!(refused.message.contains("\"color\""), "{}", refused.message);
         let named = [given("name", "order-{message}.edi")];
         let sending = FileTransport::open("out", Applies::Send, &named).expect("configured");
         assert_eq!(sending.naming.pattern(), Some("order-{message}.edi"));
-        assert!(
-            FileTransport::open("in", Applies::Receive, &named).is_err(),
+        assert_matches!(
+            FileTransport::open("in", Applies::Receive, &named),
+            Err(_),
             "a Receive Location names no sent file"
         );
     }
@@ -562,6 +559,11 @@ mod tests {
         let receivers = [on(&dir, 0), on(&dir, 1)];
         let dir: &Path = &dir;
         let took: Vec<Vec<String>> = std::thread::scope(|scope| {
+            #[expect(
+                clippy::needless_collect,
+                reason = "both receivers start before the first is joined, or they would take \
+                          the folder one after the other"
+            )]
             let running: Vec<_> = receivers
                 .iter()
                 .map(|receiver| {
@@ -800,6 +802,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::mem_forget,
+        reason = "a node that dies runs no destructor: its claim is left as a crash leaves it"
+    )]
     fn a_starting_node_holds_a_claim_whose_name_is_taken_until_it_is_free() {
         let dir = Folder::new("file-held-start");
         let sender = FileTransport::new(&dir);
@@ -822,6 +828,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::mem_forget,
+        reason = "nodes that die run no destructor: their claims are left as a crash leaves them"
+    )]
     fn a_starting_node_returns_the_claims_its_name_left_and_no_others() {
         let dir = Folder::new("file-dead-owner");
         let sender = FileTransport::new(&dir);
@@ -931,12 +941,6 @@ mod tests {
         assert_eq!(names(&dir).len(), 2, "{:?}", names(&dir));
     }
 
-    /// A Message's context, received as the file `name`.
-    fn received_as(name: &str) -> context::MessageContext {
-        context::MessageContext::new()
-            .with_value(FILE_NAME, xcore::ScalarValue::Text(name.to_string()))
-    }
-
     #[test]
     fn a_message_is_written_in_the_directory_under_the_name_it_was_received_under() {
         let dir = Folder::new("file-send-named");
@@ -945,7 +949,7 @@ mod tests {
         let sending = FileTransport::open(address, Applies::Send, &[])
             .and_then(|transport| transport.on_node(&node(0)))
             .expect("built on its node");
-        let context = received_as("order-1001.edi");
+        let context = received_as(Some("order-1001.edi"));
 
         sending
             .send_from(
@@ -978,7 +982,7 @@ mod tests {
         assert!(!refused.retryable);
         assert!(refused.message.contains(FILE_NAME), "{}", refused.message);
         for name in ["../escaped.edi", "sub/order.edi", "..", ""] {
-            let context = received_as(name);
+            let context = received_as(Some(name));
             let outgoing = transport::Outgoing::held(b"ISA").carrying(&context);
             let refused = sending.send_from("ignored", outgoing).expect_err(name);
             assert!(
@@ -1014,7 +1018,7 @@ mod tests {
         assert_eq!(fs::read(by_pattern).expect("written"), b"ISA");
 
         // A name the Message carries goes first, the pattern after.
-        let carried = received_as("order-7.edi");
+        let carried = received_as(Some("order-7.edi"));
         let named = transport::Outgoing::held(b"GS")
             .carrying(&carried)
             .of_message(message);

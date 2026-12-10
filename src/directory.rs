@@ -15,6 +15,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 #[cfg(windows)]
@@ -27,19 +28,21 @@ use transport::error::{Result, classify};
 /// when it was refused is the refused file, still lying there.
 pub type Stamp = (u64, Option<SystemTime>);
 
-/// One drop directory.
+/// One drop directory. Cloned for each arrival's acknowledgement, the
+/// same path shared.
 #[derive(Clone, Debug)]
 pub struct Directory {
-    pub(crate) root: PathBuf,
+    pub(crate) root: Arc<Path>,
     /// The files held open as their turns, on Windows (`holding.rs`).
     #[cfg(windows)]
     holding: crate::holding::Holding,
 }
 
 impl Directory {
-    pub(crate) fn at(root: impl Into<PathBuf>) -> Self {
+    /// The drop directory at `root`.
+    pub(crate) fn new(root: impl Into<PathBuf>) -> Self {
         Self {
-            root: root.into(),
+            root: Arc::from(root.into()),
             #[cfg(windows)]
             holding: crate::holding::Holding::default(),
         }
@@ -59,6 +62,11 @@ impl Directory {
         };
         if held.write_all(claimant.as_bytes()).is_err() {
             drop(held);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the turn is not had either way; one the removal leaves names no \
+                          whole claimant, and no start of a node removes it"
+            )]
             let _ = fs::remove_file(self.path(turn));
             return false;
         }
@@ -84,12 +92,12 @@ impl Directory {
             Err(ref e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(classify("reading the drop directory", &e)),
         };
-        let mut made = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|e| classify("listing the drop directory", &e))?;
-            made.extend(found(&entry));
-        }
-        Ok(made)
+        entries
+            .filter_map(|entry| match entry {
+                Ok(entry) => found(&entry).map(Ok),
+                Err(e) => Some(Err(classify("listing the drop directory", &e))),
+            })
+            .collect()
     }
 }
 
@@ -97,35 +105,33 @@ impl Directory {
 /// or its name is not Unicode; on Windows its stamp as the directory read
 /// carried it, a link's as what it leads to; elsewhere no stamp, which is
 /// asked as needed.
-#[cfg(windows)]
 fn listed(entry: &fs::DirEntry) -> Option<Listed<Stamp>> {
     let name = entry.file_name().into_string().ok()?;
-    let metadata = entry.metadata().ok()?;
-    let found = if metadata.is_symlink() {
-        stamp(&entry.path())?
-    } else {
-        metadata
-            .is_file()
-            .then(|| (metadata.len(), metadata.modified().ok()))?
-    };
-    Some((name, Some(found)))
-}
-
-/// What a listing says of `entry`: nothing where it is no file and no link,
-/// or its name is not Unicode; on Windows its stamp as the directory read
-/// carried it, a link's as what it leads to; elsewhere no stamp, which is
-/// asked as needed.
-#[cfg(not(windows))]
-fn listed(entry: &fs::DirEntry) -> Option<Listed<Stamp>> {
-    let name = entry.file_name().into_string().ok()?;
-    let kind = entry.file_type().ok()?;
-    (kind.is_file() || kind.is_symlink()).then_some((name, None))
+    cfg_select! {
+        windows => {
+            let metadata = entry.metadata().ok()?;
+            let found = if metadata.is_symlink() {
+                stamp(&entry.path())?
+            } else {
+                stamped(&metadata)?
+            };
+            Some((name, Some(found)))
+        }
+        _ => {
+            let kind = entry.file_type().ok()?;
+            (kind.is_file() || kind.is_symlink()).then_some((name, None))
+        }
+    }
 }
 
 /// The stamp of the file at `path`; nothing where it is not a file, or
 /// is gone.
 pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
-    let metadata = fs::metadata(path).ok()?;
+    stamped(&fs::metadata(path).ok()?)
+}
+
+/// The stamp `metadata` gives; nothing where it is not a file's.
+fn stamped(metadata: &fs::Metadata) -> Option<Stamp> {
     metadata
         .is_file()
         .then(|| (metadata.len(), metadata.modified().ok()))
@@ -194,10 +200,14 @@ impl ClaimSite for Directory {
         Ok(self.file_turn(turn, claimant))
     }
 
+    /// Nobody where the turn is gone or its file is no name; an error where
+    /// the file system would not say.
     fn holder(&self, turn: &str) -> Result<Option<String>> {
-        Ok(fs::read(self.path(turn))
-            .ok()
-            .and_then(|held| String::from_utf8(held).ok()))
+        match fs::read(self.path(turn)) {
+            Ok(held) => Ok(String::from_utf8(held).ok()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(classify("reading who holds a turn", &e)),
+        }
     }
 
     /// The handle closed, where the turn was one; the file removed
@@ -260,14 +270,17 @@ fn restore_by(
                 dropped.display()
             )));
         }
-        Err(e) if claimed.exists() => {
-            return Ok(Restore::Kept(format!(
-                "returning {}: the file system made no hard link ({e}), and only a link \
-                 never replaces a file dropped since",
-                dropped.display()
-            )));
+        Err(e) => {
+            return match claimed.try_exists() {
+                Ok(true) => Ok(Restore::Kept(format!(
+                    "returning {}: the file system made no hard link ({e}), and only a link \
+                     never replaces a file dropped since",
+                    dropped.display()
+                ))),
+                Ok(false) => Ok(Restore::Gone),
+                Err(asked) => Err(classify("returning a claimed file", &asked)),
+            };
         }
-        Err(_) => return Ok(Restore::Gone),
     }
     fs::remove_file(claimed).map_err(|e| classify("returning a claimed file", &e))?;
     Ok(Restore::Back)
@@ -329,7 +342,7 @@ mod tests {
     #[test]
     fn a_turn_is_had_once_and_says_who_holds_it() {
         let (_folder, claimed) = claimed_in("file-turn");
-        let directory = Directory::at(claimed.parent().expect("its directory"));
+        let directory = Directory::new(claimed.parent().expect("its directory"));
         assert!(
             directory
                 .take_turn("order.edi.xmip-claim", "one")
@@ -363,7 +376,7 @@ mod tests {
         let (_folder, claimed) = claimed_in("file-held-turn");
         let root = claimed.parent().expect("its directory").to_path_buf();
         fs::write(root.join("order.edi"), b"dropped").expect("dropped");
-        let (one, two) = (Directory::at(&root), Directory::at(&root));
+        let (one, two) = (Directory::new(&root), Directory::new(&root));
         let turn = "order.edi.xmip-claim";
 
         assert_eq!(one.finished("order.edi").expect("asked"), Some(true));
