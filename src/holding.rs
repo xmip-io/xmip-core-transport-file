@@ -46,20 +46,25 @@ impl Holding {
     /// claimant's or a producer's — and `None` where the open was refused
     /// for anything else. One held already is held.
     pub(crate) fn take(&self, root: &Path, name: &str) -> Option<bool> {
-        let mut held = self.0.locked();
-        if held.contains_key(name) {
+        if self.0.locked().contains_key(name) {
             return Some(true);
         }
+        // Opened with the lock let go: no guard is held across a call to the
+        // file system. Its share mode lets one writer in, so of two takes of
+        // the same file one opens it and the other meets the violation.
         match OpenOptions::new()
             .access_mode(ACCESS)
             .share_mode(SHARE)
             .open(root.join(name))
         {
             Ok(file) => {
-                held.insert(name.to_string(), file);
+                self.0.locked().entry(name.to_string()).or_insert(file);
                 Some(true)
             }
-            Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => Some(false),
+            // Held, where it was this Location's own take that opened it.
+            Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => {
+                Some(self.0.locked().contains_key(name))
+            }
             Err(_) => None,
         }
     }
@@ -67,8 +72,7 @@ impl Holding {
     /// The stamp of `name` through its handle, where it is held and the
     /// handle answers: `None` otherwise, for the path to answer.
     pub(crate) fn stamp(&self, name: &str) -> Option<Stamp> {
-        let held = self.0.locked();
-        let metadata = held.get(name)?.metadata().ok()?;
+        let metadata = self.0.locked().get(name)?.metadata().ok()?;
         Some((metadata.len(), metadata.modified().ok()))
     }
 
