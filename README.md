@@ -17,7 +17,14 @@ A file is taken once it is finished, and by one node (ADR-0024). The sequence, t
 - **The claim** is a rename to a name recording the node, which start of it claimed, and the time. A claimed name and a turn are never an arrival.
 - **A return** is a hard link under the dropped name, which the file system makes only where that name is free, then the claimed name removed. A rename replaces what it lands on, and the renames that refuse are C calls this crate does not make (ADR-0050), so on a file system that makes no hard link (FAT, exFAT, some network shares) a returned file is held instead, its why saying so.
 
-A receive claims no more files than the runtime has room for (`Transport::receive_up_to`); the rest stay as dropped for the next listing. The node and its start are the ones the runtime names as it builds the transport (`Configured::on_node`): a Receive Location returns every claim its node's earlier starts still record in its drop directory, and removes their turns and any file their sends left half sent there; what this start holds through another Location is left (ADR-0024, amendment 2026-11-22). A transport built outside a node, a loopback or a test, claims in its process's name.
+A receive claims no more files than the runtime has room for (`Transport::receive_up_to`); the rest stay as dropped for the next listing. The node and its start are the ones the runtime names as it builds the transport (`Configured::on_node`): a Receive Location checks its node's earlier claims and removes their turns and any file their sends left half sent there; what this start holds through another Location is left (ADR-0024, amendment 2026-11-22). A transport built outside a node, a loopback or a test, claims in its process's name.
+
+With the Ledger attached the temporary name ends in
+`~<start>~<message-id>.<nanoseconds>`. Reserve 33 additional filename
+characters for the Message ID and its separator. On restart the first
+listing removes a published claim, returns an unpublished one and leaves
+an undecided one for a later listing. An older claim without an ID follows
+the original return rule. The dropped filename can be reused immediately.
 
 ## Acknowledgement
 

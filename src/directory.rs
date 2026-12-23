@@ -32,6 +32,7 @@ pub type Stamp = (u64, Option<SystemTime>);
 /// same path shared.
 #[derive(Clone, Debug)]
 pub struct Directory {
+    pub(crate) publications: transport::sharing::Publications,
     pub(crate) root: Arc<Path>,
     /// The files held open as their turns, on Windows (`holding.rs`).
     #[cfg(windows)]
@@ -42,6 +43,7 @@ impl Directory {
     /// The drop directory at `root`.
     pub(crate) fn new(root: impl Into<PathBuf>) -> Self {
         Self {
+            publications: transport::sharing::Publications::default(),
             root: Arc::from(root.into()),
             #[cfg(windows)]
             holding: crate::holding::Holding::default(),
@@ -138,6 +140,10 @@ fn stamped(metadata: &fs::Metadata) -> Option<Stamp> {
 }
 
 impl ClaimSite for Directory {
+    fn publications(&self) -> transport::sharing::Publications {
+        self.publications.clone()
+    }
+
     type Stamp = Stamp;
 
     /// Every file, and every link, which is stamped as what it leads to; the
@@ -227,7 +233,14 @@ impl ClaimSite for Directory {
 
     /// Refused as the operating system refuses a file a producer holds.
     fn rename(&self, from: &str, to: &str) -> Result<bool> {
-        Ok(fs::rename(self.path(from), self.path(to)).is_ok())
+        match fs::rename(self.path(from), self.path(to)) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::InvalidFilename => Err(classify(
+                "temporary File claim name exceeds filesystem limits",
+                &error,
+            )),
+            Err(_) => Ok(false),
+        }
     }
 
     fn restore(&self, claimed: &str, dropped: &str) -> Result<Restore> {

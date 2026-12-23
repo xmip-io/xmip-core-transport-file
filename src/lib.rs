@@ -16,13 +16,10 @@
 //! in whole and nothing begun of it since, on Linux (ADR-0024, amendment
 //! 2026-12-05), as on Windows one no writer holds open; it is then
 //! claimed by taking its turn and renaming it to a name recording the node,
-//! which start of it claimed, and the time, and whichever node's rename
-//! succeeds has it. The node and its start are the ones the runtime names
-//! as it builds the transport ([`Configured::on_node`]), and a node that
-//! starts returns to the drop directory whatever its earlier starts still
-//! hold there, since nothing holds it now, and removes what their sends
-//! left half sent (`sending.rs`; ADR-0024, amendments 2026-10-19 and
-//! 2026-11-22); what its own start holds through another Location is left.
+//! start and time. A Ledger-backed receiver also reserves the Message ID
+//! in that name. On restart it checks earlier claims against Storage,
+//! deleting published claims and returning unpublished inputs (ADR-0024).
+//! Claims of the current start and other nodes are left alone.
 //! How a file system takes each step is `directory.rs`.
 //!
 //! **A file is consumed only on its verdict.** `receive` hands each claimed
@@ -141,7 +138,8 @@ impl FileTransport {
     /// One claimed file: read as the runtime asks, deleted on `Accepted`,
     /// returned and remembered as refused on `Refused`, returned on
     /// `Failed` or when let go without a verdict.
-    fn arrived(&self, dropped: String, claimed: String) -> Arrived {
+    fn arrived(&self, dropped: String, claimed: String) -> Result<Arrived> {
+        let reserved = transport::claim::claim_message(&claimed)?;
         // `file://` and the dropped path as `net::uri` writes it:
         // `file:///C:/in/a.edi`, in the text `net::uri` made.
         let mut origin = net::uri::path_of(&self.directory.path(&dropped));
@@ -159,9 +157,11 @@ impl FileTransport {
         let body =
             opened(move || File::open(&read).map_err(|e| classify("opening a dropped file", &e)));
         // Found waiting in a folder this Location watches (ADR-0019 clause 8).
-        Arrived::new(origin, body, acknowledgement)
+        let mut arrived = Arrived::new(origin, body, acknowledgement)
             .detected()
-            .observing_all(owned)
+            .observing_all(owned);
+        arrived.reserved_message = reserved;
+        Ok(arrived)
     }
 }
 
@@ -223,12 +223,11 @@ impl Transport for FileTransport {
     }
 
     fn receive_up_to(&self, most: usize) -> Result<Vec<Arrived>> {
-        Ok(self
-            .claiming
+        self.claiming
             .take(&self.directory, most)?
             .into_iter()
             .map(|taken| self.arrived(taken.dropped, taken.claimed))
-            .collect())
+            .collect()
     }
 
     fn sending(&self) -> transport::Sending {
@@ -275,6 +274,11 @@ impl Sited for FileTransport {
 
 #[cfg(feature = "default")]
 impl Configured for FileTransport {
+    fn with_publications(mut self, lookup: transport::sharing::Publications) -> Self {
+        self.directory.publications = lookup;
+        self
+    }
+
     const SETTINGS: &'static Settings = declaration::SETTINGS;
     const SCHEMES: &'static [&'static str] = declaration::SCHEMES;
 
@@ -328,6 +332,10 @@ impl Configured for FileTransport {
         if self.sends {
             let claimant = self.claiming.claimant();
             claimant.remove_unfinished(&self.directory, self.directory.names()?)?;
+        } else if self.directory.publications.available() {
+            // Storage may still be electing a writer after a blackout.
+            // Retry a failed lookup on the next listing.
+            self.claiming = Claiming::recovering(Claimant::of(node));
         } else {
             self.claiming.recover(&self.directory)?;
         }
@@ -337,6 +345,7 @@ impl Configured for FileTransport {
 
 #[cfg(test)]
 mod tests {
+    mod recovery;
     use super::*;
     use context::property::FILE_MODE;
     use file::temporary::Folder;
