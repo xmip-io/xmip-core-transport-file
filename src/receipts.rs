@@ -119,7 +119,7 @@ fn install(
     result
 }
 
-fn publish(folder: &Path, path: &Path) -> Result<()> {
+fn publish(folder: &Path, path: &Path, outgoing: &Outgoing<'_>) -> Result<()> {
     // The destination must durably contain the decision before exposing bytes.
     sync(folder)?;
     let body = folder.join(BODY);
@@ -135,8 +135,9 @@ fn publish(folder: &Path, path: &Path) -> Result<()> {
         }
         Err(error) => return Err(refused(&error)),
     }
-    sync(path)?;
-    sync(&body)
+    sync(path).and_then(|()| sync(&body)).inspect_err(|_| {
+        outgoing.report(transport::outgoing::Delivery::Unconfirmed);
+    })
 }
 
 pub(super) fn send(path: &Path, claimant: &Claimant, outgoing: &Outgoing<'_>) -> Result<()> {
@@ -156,7 +157,7 @@ pub(super) fn send(path: &Path, claimant: &Claimant, outgoing: &Outgoing<'_>) ->
     sync(&root)?;
     let folder = root.join(codec::hex::encode(&sha256(key.as_bytes())));
     install(&folder, claimant, digest, outgoing)?;
-    publish(&folder, path)
+    publish(&folder, path, outgoing)
 }
 
 fn discard(folder: &Path) -> io::Result<()> {

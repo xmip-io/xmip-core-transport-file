@@ -70,6 +70,7 @@ pub(crate) fn send(path: &Path, claimant: &Claimant, outgoing: &Outgoing<'_>) ->
         claimant,
         |file| outgoing.write_to(file).map(drop),
         || outgoing.kept(),
+        Some(outgoing),
     )
 }
 
@@ -81,6 +82,7 @@ fn send_by(
     claimant: &Claimant,
     write: impl FnMut(&mut File) -> Result<()>,
     kept: impl FnOnce() -> Result<()>,
+    outgoing: Option<&Outgoing<'_>>,
 ) -> Result<()> {
     let target = path
         .file_name()
@@ -91,14 +93,23 @@ fn send_by(
                 &io::Error::from(io::ErrorKind::InvalidInput),
             )
         })?;
-    claimant.place(target, &mut Beside { path, write }, kept)
+    claimant.place(
+        target,
+        &mut Beside {
+            path,
+            write,
+            outgoing,
+        },
+        kept,
+    )
 }
 
 /// The sent file's directory, its names beside the target `path`, and what
 /// writes the body.
-struct Beside<'a, W> {
+struct Beside<'a, 'body, W> {
     path: &'a Path,
     write: W,
+    outgoing: Option<&'a Outgoing<'body>>,
 }
 
 /// The file system's refusal of a step of the send.
@@ -106,7 +117,7 @@ fn refused(e: &io::Error) -> transport::TransportError {
     classify("writing the sent file", e)
 }
 
-impl<W: FnMut(&mut File) -> Result<()>> Placing for Beside<'_, W> {
+impl<W: FnMut(&mut File) -> Result<()>> Placing for Beside<'_, '_, W> {
     /// Created new, written and synced to disk.
     fn write(&mut self, written: &str) -> Result<()> {
         let mut file = created(&self.path.with_file_name(written)).map_err(|e| refused(&e))?;
@@ -117,7 +128,12 @@ impl<W: FnMut(&mut File) -> Result<()>> Placing for Beside<'_, W> {
     /// Renamed over the target in one step, and the directory synced.
     fn replace(&mut self, written: &str, _target: &str) -> Result<()> {
         fs::rename(self.path.with_file_name(written), self.path).map_err(|e| refused(&e))?;
-        on_sync(|| synced::directory(self.path)).map_err(|e| refused(&e))
+        on_sync(|| synced::directory(self.path)).map_err(|e| {
+            if let Some(body) = self.outgoing {
+                body.report(transport::outgoing::Delivery::Unconfirmed);
+            }
+            refused(&e)
+        })
     }
 
     fn discard(&mut self, written: &str) {
@@ -193,6 +209,18 @@ mod tests {
     }
 
     #[test]
+    fn plain_drop_without_a_receipt_can_repeat_after_consumption() {
+        let dir = Folder::new("plain-replay");
+        let path = dir.join("order");
+        for _ in 0..2 {
+            let body = Outgoing::held(b"order").keyed("same-journey");
+            send(&path, &me(), &body).expect("sent");
+            assert_eq!(fs::read(&path).expect("consumer"), b"order");
+            fs::remove_file(&path).expect("consume");
+        }
+    }
+
+    #[test]
     fn a_failed_send_leaves_the_target_as_it_was() {
         let dir = Folder::new("file-send-failed");
         let target = dir.join("order.edi");
@@ -207,6 +235,7 @@ mod tests {
                 Err(classify("writing", &io::Error::other("the disk is full")))
             },
             || Ok(()),
+            None,
         );
 
         assert_matches!(failed, Err(_));
@@ -305,6 +334,7 @@ mod tests {
                 written(file, b"*00*")
             },
             || Ok(()),
+            None,
         );
 
         sent.expect("sent whole");
