@@ -52,6 +52,8 @@ mod holding;
 #[cfg(feature = "default")]
 mod loopback;
 #[cfg(feature = "default")]
+mod receipts;
+#[cfg(feature = "default")]
 mod sending;
 
 #[cfg(feature = "default")]
@@ -90,6 +92,7 @@ pub struct FileTransport {
     /// `file.name` by: its `name` setting, `{message}` the Message's
     /// identifier; the identifier alone where it has none.
     naming: Naming,
+    receipts: bool,
 }
 
 #[cfg(feature = "default")]
@@ -101,6 +104,7 @@ impl FileTransport {
             claiming: Claiming::new(Claimant::process()),
             sends: false,
             naming: Naming::default(),
+            receipts: false,
         }
     }
 
@@ -238,11 +242,16 @@ impl Transport for FileTransport {
     /// name the Message was received under ([`FileTransport::sent_to`]),
     /// written beside it as it is read — a piece at a time, never whole in
     /// memory — and renamed into place once whole, so no receiver finds it
-    /// half written (`sending.rs`). A file already of that name is
+    /// half written (`sending.rs`). With Journey receipts, the Stream is
+    /// staged in the receipt tree so retries finish the same rename.
+    /// A file already of that name is
     /// replaced: two Messages received under one name leave the last one's
     /// file (ADR-0024, amendment 2026-10-20).
     fn send_from(&self, target: &str, outgoing: transport::Outgoing<'_>) -> Result<()> {
         let path = self.sent_to(target, &outgoing)?;
+        if self.receipts {
+            return receipts::send(&path, self.claiming.claimant(), &outgoing);
+        }
         sending::send(&path, self.claiming.claimant(), &outgoing)
     }
 
@@ -301,6 +310,7 @@ impl Configured for FileTransport {
     fn configured(address: &str, settings: &Read) -> Result<Self> {
         Ok(Self {
             naming: Naming::read(settings),
+            receipts: settings.optional_text("receipts") == Some("journey"),
             ..Self::new(address)
         })
     }
@@ -331,6 +341,9 @@ impl Configured for FileTransport {
         self.claiming = Claiming::new(Claimant::of(node));
         if self.sends {
             let claimant = self.claiming.claimant();
+            if self.receipts {
+                receipts::recover(&self.directory.root, claimant)?;
+            }
             claimant.remove_unfinished(&self.directory, self.directory.names()?)?;
         } else if self.directory.publications.available() {
             // Storage may still be electing a writer after a blackout.
@@ -410,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn file_declares_a_send_name_and_nothing_else_beyond_its_directory() {
+    fn file_declares_send_naming_and_optional_journey_receipts() {
         use xcore::settings::given;
         FileTransport::SETTINGS.assert_sound();
         let declared: Vec<_> = FileTransport::SETTINGS
@@ -418,7 +431,19 @@ mod tests {
             .iter()
             .map(|s| s.name)
             .collect();
-        assert_eq!(declared, ["name"]);
+        assert_eq!(declared, ["name", "receipts"]);
+        let receipts = [given("receipts", "journey")];
+        assert!(FileTransport::open("in", Applies::Receive, &receipts).is_err());
+        assert!(
+            FileTransport::open("out", Applies::Send, &receipts)
+                .expect("enabled")
+                .receipts
+        );
+        assert!(
+            !FileTransport::open("out", Applies::Send, &[])
+                .expect("plain")
+                .receipts
+        );
         let transport = FileTransport::open("in", Applies::Receive, &[]).expect("configured");
         assert_eq!(&*transport.directory.root, Path::new("in"));
         let unknown = [given("color", "lime")];

@@ -51,7 +51,7 @@ address = "out"                  # out/order-1001.edi, for order-1001.edi droppe
 name = "order-{message}.edi"     # out/order-<identifier>.edi, for one received otherwise
 ```
 
-A send writes the file beside its target, in the same directory, under a name no listing takes, the target's name, the mark `.xmip-sending.` and the node and start that write it (`Claimant::sending`), as the Message is read from the Ledger, a piece at a time (`Sending::Streamed`). It syncs the file, waits until what the Message is sent under is durable in the Ledger (`Outgoing::kept`, `Transport::holds_back`; ADR-0018, amendments 2026-10-20 and 2026-11-12), renames it over the target in one step and syncs the directory, each sync counted as time spent waiting on storage (`xcore::spent::on_sync`; ADR-0018, amendment 2026-11-09). A receiver finds the target as it was before or whole, never half written. A file already of the target's name is replaced: two Messages received under one name leave the last one's file. Where anything fails, the written file is removed and the target is left as it was.
+By default a send writes the file beside its target, in the same directory, under a name no listing takes, the target's name, the mark `.xmip-sending.` and the node and start that write it (`Claimant::sending`), as the Message is read from the Ledger, a piece at a time (`Sending::Streamed`). It syncs the file, waits until what the Message is sent under is durable in the Ledger (`Outgoing::kept`, `Transport::holds_back`; ADR-0018, amendments 2026-10-20 and 2026-11-12), renames it over the target in one step and syncs the directory, each sync counted as time spent waiting on storage (`xcore::spent::on_sync`; ADR-0018, amendment 2026-11-09). A receiver finds the target as it was before or whole, never half written. A file already of the target's name is replaced: two Messages received under one name leave the last one's file. A failure before rename leaves the target unchanged. A lost acknowledgement after rename can cause another delivery with plain drops.
 
 A process that dies between the write and the rename leaves the written file, and its node removes it as it starts again (`FileTransport::on_node`): a Send Location in the directory its address names, a Receive Location in its drop directory. Another node's file is never removed, nor one this start wrote, nor one a send of the same process is still writing.
 
@@ -63,11 +63,30 @@ A process that dies between the write and the rename leaves the written file, an
 
 ## The declaration
 
-`src/declaration.rs` declares the one setting below and the scheme `file`, which `Configured` reads; the crate builds with its `declaration` feature alone, as the capability's guide says: [The declaration](https://github.com/xmip-io/xmip-core-transport/blob/main/doc/adding-a-transport.md#the-declaration). `name` is the capability's pattern, `transport::file_name::PATTERN`, so the declaration takes the capability with it.
+`src/declaration.rs` declares the settings below and the scheme `file`, which `Configured` reads; the crate builds with its `declaration` feature alone, as the capability's guide says: [The declaration](https://github.com/xmip-io/xmip-core-transport/blob/main/doc/adding-a-transport.md#the-declaration). `name` is the capability's pattern, `transport::file_name::PATTERN`, so the declaration takes the capability with it.
 
 | setting | side | default | what it sets |
 | --- | --- | --- | --- |
 | `name` | send | optional | the pattern a file is named by, `{message}` its identifier |
+| `receipts` | send | `none` | `journey` enables shared destination receipts |
+
+### Recovering a Send after a blackout
+
+Set `receipts = "journey"` in the File Send Location settings when
+all senders use the same destination and Journey key. The sender stages
+the Stream under `.xmip-receipts`, then moves it once to the usual name.
+A retry compares the filename and bytes with the saved proof. It can
+finish a pending move even after a restart. A consumer that already
+took the file will see no new copy from that retry.
+
+Reserve this directory for Xmip. Consumers must leave its contents
+alone. Only use this mode on a filesystem that supports atomic local
+renames and directory sync. Each Journey retains a directory and a
+32-byte proof plus filesystem overhead. Keep them while any retry or
+Resume remains possible. Only retire receipts once the corresponding
+Journeys cannot run again. Deleting a pending Stream can cause loss.
+Deleting a receipt can cause a repeat. Independent directories do not
+share evidence. Plain drops keep the original retry behavior.
 
 ## Verification
 
