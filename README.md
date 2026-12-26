@@ -84,8 +84,8 @@ took the file will see no new copy from that retry.
 
 Reserve this directory for Xmip. Consumers must leave its contents
 alone. Only use this mode on a filesystem that supports atomic local
-renames and directory sync. Each Journey retains a directory and a
-32-byte proof plus filesystem overhead. Keep them while any retry or
+renames, hard links and directory sync. Each Journey retains one small
+proof file. Keep them while any retry or
 Resume remains possible. Only retire receipts once the corresponding
 Journeys cannot run again. Deleting a pending Stream can cause loss.
 Deleting a receipt can cause a repeat. Independent directories do not
