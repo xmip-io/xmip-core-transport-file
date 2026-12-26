@@ -233,14 +233,19 @@ impl ClaimSite for Directory {
 
     /// Refused as the operating system refuses a file a producer holds.
     fn rename(&self, from: &str, to: &str) -> Result<bool> {
-        match fs::rename(self.path(from), self.path(to)) {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::InvalidFilename => Err(classify(
-                "temporary File claim name exceeds filesystem limits",
-                &error,
-            )),
-            Err(_) => Ok(false),
-        }
+        Ok(fs::rename(self.path(from), self.path(to)).is_ok())
+    }
+
+    /// As the file system says when it is asked for it: a name past what one
+    /// may be is refused as such, never as missing.
+    fn unnameable(&self, name: &str) -> Option<String> {
+        let refused = fs::symlink_metadata(self.path(name)).err()?;
+        (refused.kind() == io::ErrorKind::InvalidFilename).then(|| {
+            format!(
+                "its claimed name, {} bytes, is no file name here: {refused}",
+                name.len()
+            )
+        })
     }
 
     fn restore(&self, claimed: &str, dropped: &str) -> Result<Restore> {

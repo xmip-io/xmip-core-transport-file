@@ -226,6 +226,12 @@ impl Transport for FileTransport {
         self.claiming.heard(heard);
     }
 
+    /// The files left where they lie because the file system can hold no
+    /// claimed name of theirs.
+    fn turned_away(&self) -> transport::Turned {
+        self.claiming.turned_away()
+    }
+
     fn receive_up_to(&self, most: usize) -> Result<Vec<Arrived>> {
         self.claiming
             .take(&self.directory, most)?
@@ -358,6 +364,7 @@ impl Configured for FileTransport {
 
 #[cfg(test)]
 mod tests {
+    mod name_limit;
     mod recovery;
     use super::*;
     use context::property::FILE_MODE;
