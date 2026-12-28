@@ -24,7 +24,8 @@ With the Ledger attached the temporary name ends in
 characters for the Message ID and its separator. A file whose own name is
 within the file system's limit and whose claimed name is past it is left
 where it lies and audited once, while it lies there unchanged, by its name
-and why; the Location receives the rest. On restart the first
+and why; the Location receives the rest. So is one whose name is no
+Unicode text, which Xmip could not name back: renamed, it is received. On restart the first
 listing removes a published claim, returns an unpublished one and leaves
 an undecided one for a later listing. An older claim without an ID follows
 the original return rule. The dropped filename can be reused immediately.

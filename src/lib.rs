@@ -244,6 +244,10 @@ impl Transport for FileTransport {
         transport::Sending::Streamed("the file is written as the body is read")
     }
 
+    fn taking(&self) -> transport::Taking {
+        transport::Taking::Streamed("the file is read as the runtime asks")
+    }
+
     /// The body as a file in the directory the address names, under the
     /// name the Message was received under ([`FileTransport::sent_to`]),
     /// written beside it as it is read — a piece at a time, never whole in

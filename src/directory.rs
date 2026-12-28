@@ -12,16 +12,18 @@
 //! the file waits: a rename replaces what it lands on, so it could lose a
 //! file dropped under that name meanwhile.
 
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 #[cfg(windows)]
 use transport::claim::TURN;
 use transport::claim::{ClaimSite, Listed, Restore, is_turn};
 use transport::error::{Result, classify};
+use xcore::lock::Locked;
 
 /// A file as a listing found it: its length and its modification time.
 /// The same stamp at two listings is a finished file; the same stamp as
@@ -34,6 +36,8 @@ pub type Stamp = (u64, Option<SystemTime>);
 pub struct Directory {
     pub(crate) publications: transport::sharing::Publications,
     pub(crate) root: Arc<Path>,
+    /// The files the last listing named in no Unicode, as far as each reads.
+    passed_over: Arc<Mutex<Vec<String>>>,
     /// The files held open as their turns, on Windows (`holding.rs`).
     #[cfg(windows)]
     holding: crate::holding::Holding,
@@ -45,6 +49,7 @@ impl Directory {
         Self {
             publications: transport::sharing::Publications::default(),
             root: Arc::from(root.into()),
+            passed_over: Arc::default(),
             #[cfg(windows)]
             holding: crate::holding::Holding::default(),
         }
@@ -104,26 +109,26 @@ impl Directory {
 }
 
 /// What a listing says of `entry`: nothing where it is no file and no link,
-/// or its name is not Unicode; on Windows its stamp as the directory read
-/// carried it, a link's as what it leads to; elsewhere no stamp, which is
-/// asked as needed.
-fn listed(entry: &fs::DirEntry) -> Option<Listed<Stamp>> {
-    let name = entry.file_name().into_string().ok()?;
-    cfg_select! {
-        windows => {
+/// and its name as the error where that is not Unicode; on Windows its stamp
+/// as the directory read carried it, a link's as what it leads to; elsewhere
+/// no stamp, which is asked as needed.
+fn listed(entry: &fs::DirEntry) -> Option<std::result::Result<Listed<Stamp>, OsString>> {
+    let found = cfg_select! {
+        windows => {{
             let metadata = entry.metadata().ok()?;
             let found = if metadata.is_symlink() {
                 stamp(&entry.path())?
             } else {
                 stamped(&metadata)?
             };
-            Some((name, Some(found)))
-        }
-        _ => {
+            Some(found)
+        }}
+        _ => {{
             let kind = entry.file_type().ok()?;
-            (kind.is_file() || kind.is_symlink()).then_some((name, None))
-        }
-    }
+            (kind.is_file() || kind.is_symlink()).then_some(None)?
+        }}
+    };
+    Some(entry.file_name().into_string().map(|name| (name, found)))
 }
 
 /// The stamp of the file at `path`; nothing where it is not a file, or
@@ -154,7 +159,20 @@ impl ClaimSite for Directory {
     /// costs a question of its own, asked as the claim needs it
     /// ([`ClaimSite::stamps_listed`]).
     fn listed(&self) -> Result<Vec<Listed<Stamp>>> {
-        self.each(listed)
+        let mut passed_over = Vec::new();
+        let files = self.each(|entry| match listed(entry)? {
+            Ok(file) => Some(file),
+            Err(name) => {
+                passed_over.push(name.to_string_lossy().into_owned());
+                None
+            }
+        })?;
+        *self.passed_over.locked() = passed_over;
+        Ok(files)
+    }
+
+    fn passed_over(&self) -> Vec<String> {
+        std::mem::take(&mut *self.passed_over.locked())
     }
 
     /// Not on Unix, whose directory read names each entry without its
