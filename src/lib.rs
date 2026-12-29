@@ -62,8 +62,6 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "default")]
-use context::property::FILE_NAME;
-#[cfg(feature = "default")]
 use transport::claim::{Claimant, Claiming, Held, ResourceClaim, Site, Sited};
 #[cfg(feature = "default")]
 use transport::error::{Result, classify};
@@ -149,10 +147,8 @@ impl FileTransport {
         let mut origin = net::uri::path_of(&self.directory.path(&dropped));
         origin.insert_str(0, "file://");
         let read = self.directory.path(&claimed);
-        // Its owner where the system says, and the name it was dropped
-        // under, which the Message Context keeps for a send to write it by.
-        let mut owned = owner(&read);
-        owned.push((FILE_NAME.to_string(), dropped));
+        // Its owner where the system says.
+        let owned = owner(&read);
         let acknowledgement = self
             .claiming
             .acknowledgement(self.directory.clone(), claimed);
@@ -163,7 +159,8 @@ impl FileTransport {
         // Found waiting in a folder this Location watches (ADR-0019 clause 8).
         let mut arrived = Arrived::new(origin, body, acknowledgement)
             .detected()
-            .observing_all(owned);
+            .observing_all(owned)
+            .named(dropped);
         arrived.reserved_message = reserved;
         Ok(arrived)
     }
@@ -372,6 +369,7 @@ mod tests {
     mod recovery;
     use super::*;
     use context::property::FILE_MODE;
+    use context::property::{FILE_FOLDER, FILE_NAME};
     use file::temporary::Folder;
     use std::assert_matches;
     use std::collections::BTreeSet;
@@ -1020,7 +1018,7 @@ mod tests {
     fn a_message_with_no_file_name_or_a_path_for_one_is_refused_in_words() {
         let dir = Folder::new("file-send-unnamed");
         let sending = FileTransport::new(&dir);
-        let unnamed = context::MessageContext::new();
+        let unnamed = context::Context::new();
         let outgoing = transport::Outgoing::held(b"ISA").carrying(&unnamed);
 
         let refused = sending.send_from("ignored", outgoing).expect_err("no name");
@@ -1042,7 +1040,7 @@ mod tests {
     #[test]
     fn a_message_with_no_file_name_is_named_by_the_pattern_or_its_identifier() {
         let dir = Folder::new("file-send-pattern");
-        let unnamed = context::MessageContext::new();
+        let unnamed = context::Context::new();
         let message = "0199f0a1-7c2e-7000-8000-000000000001";
         let outgoing = || {
             transport::Outgoing::held(b"ISA")
@@ -1091,6 +1089,9 @@ mod tests {
         let mut arrived = settled(&transport);
         let taken = arrived.remove(0).taken().expect("taken");
         assert_eq!(taken.observation(FILE_NAME), Some("order-7.edi"));
+        let place = net::uri::path_of(&dir);
+        let folder = net::uri::file_text_of(&place);
+        assert_eq!(taken.observation(FILE_FOLDER), Some(folder));
     }
 
     #[test]
