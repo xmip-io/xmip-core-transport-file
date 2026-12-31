@@ -10,7 +10,7 @@ fn backed(dir: &Path, start: &NodeStart, ledger: &Shared) -> FileTransport {
 }
 
 #[expect(clippy::mem_forget, reason = "a crash leaves the claim in place")]
-fn interrupted(receiver: &FileTransport) -> xcore::MessageId {
+fn interrupted(receiver: &FileTransport) -> xcore::XmipMessageId {
     receiver.send("order.edi", b"first").expect("drop");
     let held = settled(receiver);
     let id = held[0].reserved_message.expect("reserved ID");
