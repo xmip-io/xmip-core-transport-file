@@ -7,6 +7,11 @@ fn sender(start: u128) -> Claimant {
     Claimant::of(&NodeStart::new(NodeLocation::new("tx"), start))
 }
 
+/// Sent by a Send Location that has sent nothing before.
+fn send(path: &Path, claimant: &Claimant, outgoing: &Outgoing<'_>) -> Result<()> {
+    Receipts::default().send(path, claimant, outgoing)
+}
+
 fn receipt(dir: &Path) -> PathBuf {
     dir.join(ROOT).join(codec::hex::encode(&sha256(b"journey")))
 }
@@ -109,6 +114,22 @@ fn a_failed_fence_publishes_neither_receipt_nor_file() {
     assert!(send(&path, &sender(1), &stream).is_err());
     assert!(!path.exists());
     assert_eq!(kept(&dir), [] as [PathBuf; 0]);
+}
+
+/// The receipt directory is put on disk once, and made and put there again
+/// where someone removed it under a Send Location that goes on sending.
+#[test]
+fn a_receipt_directory_removed_between_two_sends_is_made_again() {
+    let dir = Folder::new("receipt-removed");
+    let receipts = Receipts::default();
+    let me = sender(1);
+    let one = Outgoing::held(b"first").keyed("journey");
+    receipts.send(&dir.join("one"), &me, &one).expect("sent");
+    fs::remove_dir_all(dir.join(ROOT)).expect("removed");
+    let two = Outgoing::held(b"second").keyed("another");
+    receipts.send(&dir.join("two"), &me, &two).expect("sent");
+    assert_eq!(fs::read(dir.join("two")).expect("read"), b"second");
+    assert_eq!(kept(&dir).len(), 1, "the proof of the second Journey");
 }
 
 #[test]

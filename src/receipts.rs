@@ -9,6 +9,7 @@
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use codec::digest::{Sha256, sha256};
 use file::synced;
@@ -121,14 +122,25 @@ fn stage(
         digest,
     };
     outgoing.write_to(&mut writing)?;
-    on_sync(|| writing.body.sync_all()).map_err(|error| refused(&error))?;
     let digest = writing.digest.finish();
     let mut proof = File::create_new(marker).map_err(|error| refused(&error))?;
     proof
         .write_all(&digest)
         .and_then(|()| proof.write_all(name.as_bytes()))
         .map_err(|error| refused(&error))?;
-    on_sync(|| proof.sync_all()).map_err(|error| refused(&error))?;
+    // Neither waits for the other: no proof names the Stream before both are
+    // on disk.
+    on_sync(|| {
+        std::thread::scope(|scope| {
+            let proof = std::thread::Builder::new().spawn_scoped(scope, || proof.sync_all())?;
+            let body = writing.body.sync_all();
+            proof
+                .join()
+                .unwrap_or_else(|why| std::panic::resume_unwind(why))
+                .and(body)
+        })
+    })
+    .map_err(|error| refused(&error))?;
     // The Stream is on disk under its name before a proof can name it.
     sync(body)?;
     Ok(digest)
@@ -211,24 +223,52 @@ fn publish(proof: &Path, body: &Path, path: &Path, outgoing: &Outgoing<'_>) -> R
     })
 }
 
-pub(super) fn send(path: &Path, claimant: &Claimant, outgoing: &Outgoing<'_>) -> Result<()> {
-    let key = outgoing
-        .key()
-        .filter(|key| !key.is_empty())
-        .ok_or_else(|| protocol_error("File receipts require a Journey key"))?;
-    let digest = identity(path)?;
-    let root = path.with_file_name(ROOT);
-    fs::create_dir_all(&root).map_err(|error| refused(&error))?;
-    if !fs::symlink_metadata(&root)
-        .map_err(|error| refused(&error))?
-        .is_dir()
-    {
-        return Err(protocol_error("invalid File receipt directory"));
+/// The receipts of one Send Location, whose files all go to one directory.
+#[derive(Debug, Default)]
+pub(super) struct Receipts {
+    /// Whether the receipt directory was put on disk here: once is enough
+    /// for as long as it stands.
+    rooted: AtomicBool,
+}
+
+impl Receipts {
+    pub(super) fn send(
+        &self,
+        path: &Path,
+        claimant: &Claimant,
+        outgoing: &Outgoing<'_>,
+    ) -> Result<()> {
+        let key = outgoing
+            .key()
+            .filter(|key| !key.is_empty())
+            .ok_or_else(|| protocol_error("File receipts require a Journey key"))?;
+        let digest = identity(path)?;
+        let root = path.with_file_name(ROOT);
+        self.root(&root)?;
+        let proof = root.join(codec::hex::encode(&sha256(key.as_bytes())));
+        let body = elected(&proof, claimant, digest, outgoing)?;
+        publish(&proof, &body, path, outgoing)
     }
-    sync(&root)?;
-    let proof = root.join(codec::hex::encode(&sha256(key.as_bytes())));
-    let body = elected(&proof, claimant, digest, outgoing)?;
-    publish(&proof, &body, path, outgoing)
+
+    /// The receipt directory at `root`, there and on disk: made again where
+    /// someone removed it.
+    fn root(&self, root: &Path) -> Result<()> {
+        let there = match fs::symlink_metadata(root) {
+            Ok(info) if !info.is_dir() => {
+                return Err(protocol_error("invalid File receipt directory"));
+            }
+            Ok(_) => true,
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
+            Err(error) => return Err(refused(&error)),
+        };
+        if there && self.rooted.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        fs::create_dir_all(root).map_err(|error| refused(&error))?;
+        sync(root)?;
+        self.rooted.store(true, Ordering::Release);
+        Ok(())
+    }
 }
 
 /// Only what earlier starts staged and no proof elected is disposable.

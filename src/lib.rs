@@ -90,7 +90,8 @@ pub struct FileTransport {
     /// `file.name` by: its `name` setting, `{message}` the Message's
     /// identifier; the identifier alone where it has none.
     naming: Naming,
-    receipts: bool,
+    /// The receipts of a Send Location that keeps one for each Journey.
+    receipts: Option<receipts::Receipts>,
 }
 
 #[cfg(feature = "default")]
@@ -102,7 +103,7 @@ impl FileTransport {
             claiming: Claiming::new(Claimant::process()),
             sends: false,
             naming: Naming::default(),
-            receipts: false,
+            receipts: None,
         }
     }
 
@@ -256,8 +257,8 @@ impl Transport for FileTransport {
     /// file (ADR-0024, amendment 2026-10-20).
     fn send_from(&self, target: &str, outgoing: transport::Outgoing<'_>) -> Result<()> {
         let path = self.sent_to(target, &outgoing)?;
-        if self.receipts {
-            return receipts::send(&path, self.claiming.claimant(), &outgoing);
+        if let Some(receipts) = &self.receipts {
+            return receipts.send(&path, self.claiming.claimant(), &outgoing);
         }
         sending::send(&path, self.claiming.claimant(), &outgoing)
     }
@@ -317,7 +318,8 @@ impl Configured for FileTransport {
     fn configured(address: &str, settings: &Read) -> Result<Self> {
         Ok(Self {
             naming: Naming::read(settings),
-            receipts: settings.optional_text("receipts") == Some("journey"),
+            receipts: (settings.optional_text("receipts") == Some("journey"))
+                .then(receipts::Receipts::default),
             ..Self::new(address)
         })
     }
@@ -348,7 +350,7 @@ impl Configured for FileTransport {
         self.claiming = Claiming::new(Claimant::of(node));
         if self.sends {
             let claimant = self.claiming.claimant();
-            if self.receipts {
+            if self.receipts.is_some() {
                 receipts::recover(&self.directory.root, claimant)?;
             }
             claimant.remove_unfinished(&self.directory, self.directory.names()?)?;
@@ -447,11 +449,13 @@ mod tests {
             FileTransport::open("out", Applies::Send, &receipts)
                 .expect("enabled")
                 .receipts
+                .is_some()
         );
         assert!(
-            !FileTransport::open("out", Applies::Send, &[])
+            FileTransport::open("out", Applies::Send, &[])
                 .expect("plain")
                 .receipts
+                .is_none()
         );
         let transport = FileTransport::open("in", Applies::Receive, &[]).expect("configured");
         assert_eq!(&*transport.directory.root, Path::new("in"));
@@ -602,11 +606,8 @@ mod tests {
         let receivers = [on(&dir, 0), on(&dir, 1)];
         let dir: &Path = &dir;
         let took: Vec<Vec<String>> = std::thread::scope(|scope| {
-            #[expect(
-                clippy::needless_collect,
-                reason = "both receivers start before the first is joined, or they would take \
-                          the folder one after the other"
-            )]
+            // Both receivers start before the first is joined, or they would
+            // take the folder one after the other.
             let running: Vec<_> = receivers
                 .iter()
                 .map(|receiver| {
