@@ -151,6 +151,14 @@ impl ClaimSite for Directory {
 
     type Stamp = Stamp;
 
+    fn modified(&self, (_, modified): &Stamp) -> Option<i128> {
+        let since = modified
+            .as_ref()?
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()?;
+        i128::try_from(since.as_nanos()).ok()
+    }
+
     /// Every file, and every link, which is stamped as what it leads to; the
     /// claim leaves out what is no arrival. On Windows each stamped as the
     /// listing itself found it — the directory read carries each entry's

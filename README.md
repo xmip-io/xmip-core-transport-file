@@ -40,7 +40,7 @@ A file is consumed only after the runtime's whole receive cycle. A receive hands
 
 Where a newer file has taken the dropped name meanwhile, the file is held under its claimed name with why (`FileTransport::held`), the verdict's telling fails retryable with the same why, and the file goes back as soon as the name is free: right after the Location consumes a file, and at every receive before the listing. Returned, it is an arrival again; one refused is remembered as refused first.
 
-A dropped file's arrival carries the name it was dropped under as `file.name` (`context::property::FILE_NAME`) and, on Unix, its owner's user and group identifiers and its permission bits: the circumstance an implied identity is checked against (ADR-0019 clause 8). A Windows file's owner is a security descriptor only an unsafe call reads, so nothing is carried there.
+A dropped file's arrival carries the name it was dropped under as `file.name` (`context::property::FILE_NAME`), when it was last written as `file.modified`, and, on Unix, its owner's user and group identifiers and its permission bits: the circumstance an implied identity is checked against (ADR-0019 clause 8). A Windows file's owner is a security descriptor only an unsafe call reads, so nothing is carried there.
 
 ## Send
 

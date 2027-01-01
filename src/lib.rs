@@ -62,7 +62,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "default")]
-use transport::claim::{Claimant, Claiming, Held, ResourceClaim, Site, Sited};
+use transport::claim::{Claimant, Claiming, Held, ResourceClaim, Site, Sited, Taken};
 #[cfg(feature = "default")]
 use transport::error::{Result, classify};
 #[cfg(feature = "default")]
@@ -141,7 +141,12 @@ impl FileTransport {
     /// One claimed file: read as the runtime asks, deleted on `Accepted`,
     /// returned and remembered as refused on `Refused`, returned on
     /// `Failed` or when let go without a verdict.
-    fn arrived(&self, dropped: String, claimed: String) -> Result<Arrived> {
+    fn arrived(&self, taken: Taken) -> Result<Arrived> {
+        let Taken {
+            dropped,
+            claimed,
+            modified,
+        } = taken;
         let reserved = transport::claim::claim_message(&claimed)?;
         // `file://` and the dropped path as `net::uri` writes it:
         // `file:///C:/in/a.edi`, in the text `net::uri` made.
@@ -161,7 +166,8 @@ impl FileTransport {
         let mut arrived = Arrived::new(origin, body, acknowledgement)
             .detected()
             .observing_all(owned)
-            .named(dropped);
+            .named(dropped)
+            .written_at(modified);
         arrived.reserved_message = reserved;
         Ok(arrived)
     }
@@ -234,7 +240,7 @@ impl Transport for FileTransport {
         self.claiming
             .take(&self.directory, most)?
             .into_iter()
-            .map(|taken| self.arrived(taken.dropped, taken.claimed))
+            .map(|taken| self.arrived(taken))
             .collect()
     }
 
@@ -371,7 +377,7 @@ mod tests {
     mod recovery;
     use super::*;
     use context::property::FILE_MODE;
-    use context::property::{FILE_FOLDER, FILE_NAME};
+    use context::property::{FILE_FOLDER, FILE_MODIFIED, FILE_NAME};
     use file::temporary::Folder;
     use std::assert_matches;
     use std::collections::BTreeSet;
@@ -1093,6 +1099,25 @@ mod tests {
         let place = net::uri::path_of(&dir);
         let folder = net::uri::file_text_of(&place);
         assert_eq!(taken.observation(FILE_FOLDER), Some(folder));
+    }
+
+    #[test]
+    fn a_dropped_file_says_when_it_was_written() {
+        let dir = Folder::new("file-dropped-time");
+        let written = std::time::UNIX_EPOCH + std::time::Duration::new(1_791_100_800, 250_000_000);
+        fs::write(dir.join("order-7.edi"), b"ISA").expect("written");
+        File::options()
+            .write(true)
+            .open(dir.join("order-7.edi"))
+            .and_then(|file| file.set_modified(written))
+            .expect("its time");
+
+        let mut arrived = settled(&FileTransport::new(&dir));
+        let taken = arrived.remove(0).taken().expect("taken");
+        assert_eq!(
+            taken.observation(FILE_MODIFIED),
+            Some("2026-10-04T08:00:00.250000000Z")
+        );
     }
 
     #[test]
